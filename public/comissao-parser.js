@@ -201,7 +201,10 @@
     // No import retroativo de ciclo anterior ao 11 quem trabalhou foi a Anny mesmo:
     // renomear ali jogaria o resultado dela na conta da Juliene, que nem estava na
     // empresa — por isso digitalEhJuliene vem false nesse caminho.
-    if (digitalEhJuliene) renomear('ANNY', 'JULIENE');
+    // O rename vale SÓ para o bloco da aba digital. No ciclo 15 a ANNY KAROLINE
+    // voltou como consultora de serviço em Penedo e a Juliene saiu da comissão: sem
+    // essa condição, a meta de serviço da Anny cairia no cadastro da Juliene.
+    if (digitalEhJuliene && all.ANNY && all.ANNY.papel === 'digital') renomear('ANNY', 'JULIENE');
     // BRUNA → BRUNA SOARES: existem DUAS Brunas e a comissão só traz o primeiro nome
     // — BRUNA RAYANE (Coruripe 24670) e BRUNA SOARES (Palmeira 24668). A chave
     // "BRUNA" do cadastro é a Rayane, então sem este rename tudo que a planilha
@@ -219,7 +222,10 @@
 
   // Linhas que NAO SAO PESSOA: rotulo de papel ("GERENTE CANAL LOJA") e totalizadores.
   // Isto e estrutura da planilha e vale para qualquer ciclo, inclusive os passados.
-  const NAO_E_PESSOA = /^(GERENTE|TOTAL|RECEITA)/i;
+  // "LD" (= Loja Digital, desde o ciclo 15) e uma vaga do canal digital, nao uma
+  // pessoa: fica fora do cadastro, mas a meta dela entra na meta do canal (ver
+  // scripts/import-comissao.js). O `$` impede de pegar nome que so comece com LD.
+  const NAO_E_PESSOA = /^(GERENTE|TOTAL|RECEITA|LD$)/i;
 
   // SKIP_NAMES acrescenta QUEM SAIU DA EMPRESA — e portanto nao recebe Slack nem
   // entra na meta da loja do ciclo corrente. E um filtro sobre a situacao de HOJE:
@@ -227,7 +233,7 @@
   // trabalhou naquele ciclo (era o caso da Valesca no ciclo 8, R$ 60.035 sumidos
   // da meta do Palmeira). No caminho historico use NAO_E_PESSOA — o catalogo
   // daquele ciclo ja sabe quem estava na rede.
-  const SKIP_NAMES = /^(GERENTE|LEIDIANE|VALESCA|ALEXIA|JOANN?A|TOTAL|RECEITA)/i;
+  const SKIP_NAMES = /^(GERENTE|LEIDIANE|VALESCA|ALEXIA|JOANN?A|JULIENE|TOTAL|RECEITA|LD$)/i;
 
   const ehGerente = (nome, m) => SKIP_NAMES.test(nome) || (m && m.papel === 'gerente');
 

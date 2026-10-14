@@ -653,14 +653,16 @@ const SLACK_IDS = {
   'CAROL': 'U0BBSVDGNP5',
   'VITÓRIA': 'U0BBWRCFVM0',           // entrou no ciclo 10
   // Digital
-  'JULIENE': 'U0BGDSAR0VA',       // Juliene Reis — assumiu o canal digital no ciclo 11
-  // ANNY (U08JFCGBFSA) saiu do canal digital no ciclo 11 — ID guardado caso volte
+  // JULIENE (Juliene Reis, U0BGDSAR0VA) demitida em 10/2026 — operou o canal digital
+  // do ciclo 11 ao 14. ID removido e nome em SKIP_NAMES (comissao-parser.js); o
+  // historico usa NAO_E_PESSOA, entao os ciclos dela continuam la.
   // Palmeira (24668)
   'CECÍLIA': 'U0AL2NDNH09',       // Maria Cicília Brito Veiga
   // VALESCA removida (24/06/2026): desligada — nao trabalha mais, sem disparo
   'YASMIN': 'U0A5YLESW1E',
   'BRUNA SOARES': 'U0BD3P15E2J',  // entrou no ciclo 10; chave distinta da BRUNA (Rayane/Coruripe)
   // Penedo (24669)
+  'ANNY': 'U08JFCGBFSA',          // Anny Karoline — saiu da digital no ciclo 11, voltou como servico no 15
   'DEISE': 'U092FQKNFPB',
   // JOANA (Joanna Roberta de Queiroz Viana, U0ARN2C0YLT) desligada em 08/10/2026 —
   // ID removido e nome em SKIP_NAMES (comissao-parser.js). O historico usa
@@ -1317,6 +1319,7 @@ const STORE_OPTIONS = {
   '24303': 'Sao Sebastiao', '24617': 'Sustentavel', '24668': 'Palmeira',
   '24669': 'Penedo', '24670': 'Coruripe', '24671': 'Teotonio',
   'digital': 'Digital', 'gerente_norte': 'Gerente Norte', 'gerente_sul': 'Gerente Sul', 'gerente_digital': 'Gerente Digital',
+  'gerente_palmeira': 'Gerente Palmeira + Sustentavel',   // KELLY, desde o ciclo 15
 };
 // COM_VAR_MAP e parseComSheet migraram para /comissao-parser.js — o import
 // retroativo do histórico (index.html) usa o mesmo parser.

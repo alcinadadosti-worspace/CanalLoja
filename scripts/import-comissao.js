@@ -15,6 +15,13 @@
 //   node scripts/import-comissao.js "COMISSAO CICLO 12.xlsx"            -> simula
 //   node scripts/import-comissao.js "COMISSAO CICLO 12.xlsx" --gravar   -> grava
 //
+// Opcoes (repetiveis, aceitam lista separada por virgula):
+//   --pdv ANNY=24669   loja de quem ainda nao tem pdv no cadastro (ou mudou de loja)
+//   --pausar DEISE     marca paused (ferias/licenca); reativar depois pelo admin
+// Os dois existem porque ajustar pelo admin DEPOIS do import e perigoso: ate o
+// Render reiniciar, ele tem o cadastro velho em memoria e o POST /api/seller-metas
+// grava esse cadastro velho por cima do que este script escreveu.
+//
 // ATENCAO: o .env local aponta pro Supabase de PRODUCAO. Depois de gravar, o
 // servidor do Render so enxerga as metas novas apos reiniciar (ele cacheia em
 // memoria no boot) — qualquer deploy serve.
@@ -34,6 +41,23 @@ const GRAVAR = process.argv.includes('--gravar');
 if (!arquivo) { console.error('uso: node scripts/import-comissao.js <planilha.xlsx> [--gravar]'); process.exit(1); }
 
 const norm = (s) => String(s || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+
+const valoresDe = (flag) => process.argv
+  .flatMap((a, i) => (a === flag && process.argv[i + 1] ? process.argv[i + 1].split(',') : []))
+  .map(s => s.trim()).filter(Boolean);
+// Espelha STORE_OPTIONS do admin.html: pdv fora desta lista cai no primeiro item do
+// select de la e muda a pessoa de loja no proximo import pelo admin.
+const PDV_VALIDOS = [...P.PDVS, 'digital', 'gerente_norte', 'gerente_sul', 'gerente_digital', 'gerente_palmeira'];
+const PDV_MANUAL = {};
+for (const par of valoresDe('--pdv')) {
+  const [n, pdv] = par.split('=').map(s => (s || '').trim());
+  if (!n || !PDV_VALIDOS.includes(pdv)) {
+    console.error(`--pdv "${par}" invalido: use NOME=PDV, com PDV em ${PDV_VALIDOS.join(', ')}`);
+    process.exit(1);
+  }
+  PDV_MANUAL[norm(n)] = pdv;
+}
+const PAUSAR = valoresDe('--pausar').map(norm);
 
 // Metas que, se o bloco da pessoa NESTE ciclo nao trouxer, sao APAGADAS em vez de
 // preservadas. O merge do cadastro guarda a chave ausente, entao a meta do ciclo
@@ -128,15 +152,35 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
   console.log(`  casaram: ${Object.keys(carry).length} · sem segmento do ciclo anterior: ${semCarry.join(', ') || 'nenhuma'}\n`);
 
   // --- monta o cadastro novo ---
-  const sellerMetas = {}, semPdv = [];
+  const sellerMetas = {}, semPdv = [], pdvManual = [], pdvDigital = [];
   for (const [nome, m] of Object.entries(metas)) {
     if (P.NAO_E_PESSOA.test(nome)) continue;          // rotulo de papel, nao e pessoa
-    const pdv = (cadastro[nome] && cadastro[nome].pdv) || '';
+    // A aba digital nao diz loja porque o canal atende todas: pdv 'digital', como a
+    // Juliene sempre teve. Sem isto as tres digitais do ciclo 15 entravam sem pdv.
+    let pdv = (cadastro[nome] && cadastro[nome].pdv) || '';
+    if (PDV_MANUAL[norm(nome)]) { pdv = PDV_MANUAL[norm(nome)]; pdvManual.push(`${nome}=${pdv}`); }
+    else if (!pdv && m.papel === 'digital') { pdv = 'digital'; pdvDigital.push(nome); }
     if (!pdv) semPdv.push(nome);
     sellerMetas[nome] = { ...m, pdv };
     if (carry[nome] != null) sellerMetas[nome].iafSegment = carry[nome];
   }
-  if (semPdv.length) console.log(`SEM PDV no cadastro (ficam sem loja ate voce ajustar): ${semPdv.join(', ')}\n`);
+  // Nome digitado errado na linha de comando nao pode passar calado: a pessoa
+  // ficaria sem loja (ou ativa) e o dry-run pareceria certo.
+  const todos = [...new Set([...Object.keys(cadastro), ...Object.keys(sellerMetas)])];
+  const pausar = PAUSAR.map(n => [n, todos.find(k => norm(k) === n)]);
+  const semDono = [
+    ...Object.keys(PDV_MANUAL).filter(n => !Object.keys(sellerMetas).some(k => norm(k) === n)).map(n => `--pdv ${n}`),
+    ...pausar.filter(([, k]) => !k).map(([n]) => `--pausar ${n}`),
+  ];
+  if (semDono.length) {
+    console.error(`ABORTADO: ninguem com esse nome nesta comissao/cadastro: ${semDono.join(', ')}`);
+    process.exit(1);
+  }
+  if (pdvManual.length) console.log(`PDV da linha de comando: ${pdvManual.join(', ')}`);
+  if (pdvDigital.length) console.log(`PDV 'digital' (aba Consultor Loja digital): ${pdvDigital.join(', ')}`);
+  if (pausar.length) console.log(`PAUSADAS (paused: true): ${pausar.map(([, k]) => k).join(', ')}`);
+  if (semPdv.length) console.log(`SEM PDV no cadastro (ficam sem loja ate voce ajustar): ${semPdv.join(', ')}`);
+  console.log('');
 
   // Campo que a pessoa tinha no cadastro e que o bloco DELA neste ciclo nao traz:
   // some. Ver CAMPOS_META — so vale para quem esta nesta comissao; quem ficou de
@@ -217,17 +261,32 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
   // atualizar aqui, elas ficavam congeladas no ciclo em que alguem digitou a mao —
   // o 14 chegou com receita 18.000 e BM 190 enquanto o app comparava com 17.000/200.
   // Escala: a global de conversao e em % inteiro e o parser devolve fracao.
+  // Ate o ciclo 14 a aba digital tinha UMA pessoa. No 15 vieram tres blocos (LD,
+  // JAYANE, RAYANE), cada um com a sua receita — e pegar o primeiro gravava 4.200 como
+  // meta do canal inteiro. O painel compara a meta com o canal todo (linha TODOS do
+  // relatorio), entao a receita e a SOMA. Conversao e BM sao taxa: so atualizam se
+  // todas trouxerem o mesmo valor; se divergirem, a global fica como esta e avisa.
+  // Le de `metas`, nao de `sellerMetas`: o LD (= Loja Digital) e vaga, nao pessoa —
+  // fica fora do cadastro por NAO_E_PESSOA, mas a meta dele e parte da meta do canal.
   const gAtual = await supa.getMetas({});
-  const digital = Object.values(sellerMetas).find(m => m.papel === 'digital');
-  const gDigital = {};
-  if (digital) {
-    if (digital.receita != null) gDigital.metaDigitalReceita = String(Math.round(digital.receita));
-    if (digital.conversao != null) gDigital.metaDigitalConversao = String(Number((digital.conversao * 100).toFixed(2)));
-    if (digital.boletoMedio != null) gDigital.metaDigitalBM = String(Math.round(digital.boletoMedio));
+  const digitais = Object.values(metas).filter(m => m.papel === 'digital');
+  const gDigital = {}, digDivergente = [];
+  const valorUnico = (campo, fmt) => {
+    const vs = [...new Set(digitais.filter(m => m[campo] != null).map(m => fmt(m[campo])))];
+    if (vs.length > 1) digDivergente.push(`${campo} (${vs.join(' / ')})`);
+    return vs.length === 1 ? vs[0] : null;
+  };
+  if (digitais.some(m => m.receita != null)) {
+    gDigital.metaDigitalReceita = String(Math.round(digitais.reduce((s, m) => s + (m.receita || 0), 0)));
   }
+  const conv = valorUnico('conversao', v => String(Number((v * 100).toFixed(2))));
+  if (conv != null) gDigital.metaDigitalConversao = conv;
+  const bm = valorUnico('boletoMedio', v => String(Math.round(v)));
+  if (bm != null) gDigital.metaDigitalBM = bm;
   const mudaram = Object.entries(gDigital).filter(([k, v]) => String(gAtual[k] ?? '') !== v);
-  console.log(`\nMETA DO CANAL DIGITAL: ${!digital ? 'nenhuma consultora digital nesta comissao' :
+  console.log(`\nMETA DO CANAL DIGITAL (${digitais.length} bloco(s), receita somada): ${!digitais.length ? 'nenhuma consultora digital nesta comissao' :
     (mudaram.length ? mudaram.map(([k, v]) => `${k} ${gAtual[k] ?? '-'} -> ${v}`).join(' · ') : 'sem mudanca')}`);
+  if (digDivergente.length) console.log(`  divergem entre as digitais, global PRESERVADA: ${digDivergente.join(', ')}`);
 
   if (!GRAVAR) { console.log('\n[simulacao] nada foi gravado — rode com --gravar para aplicar'); return; }
 
@@ -241,6 +300,7 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
     cadNovo[n] = { ...(cadNovo[n] || {}), ...m };
     for (const c of (limpar[n] || [])) delete cadNovo[n][c];
   }
+  for (const [, k] of pausar) cadNovo[k] = { ...(cadNovo[k] || {}), paused: true };
   await supa.saveSellerMetas(cadNovo);
 
   const stoNovo = { ...storeMetas };
