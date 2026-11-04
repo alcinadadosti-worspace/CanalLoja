@@ -2553,6 +2553,16 @@ function buildStoresCatalog() {
     }
   }
 
+  // Loja com venda e nenhuma consultora com venda atribuída sumia do painel e do
+  // histórico: o catálogo só saía da aba CONSULTOR. É o normal nos primeiros dias
+  // do ciclo — em 02-03/11/2026 só a Tayná tinha linha, e 5 das 6 lojas não
+  // apareciam. A aba PDV do Resumo traz todas; entram com a lista de consultoras
+  // vazia (o realizado da loja sai da própria aba PDV).
+  for (const r of (getSheet('resumo', 'PDV') || []).slice(1)) {
+    const pdv = String(r[0] || '').trim();
+    if (/^\d{4,6}$/.test(pdv) && !storesCatalog[pdv]) storesCatalog[pdv] = { sellers: new Map() };
+  }
+
   // Filtro por papel: hub gestoras só veem suas lojas
   if (typeof window.isPdvAllowed === 'function') {
     for (const pdv of Object.keys(storesCatalog)) {
@@ -3728,7 +3738,10 @@ function renderDashboard() {
   const enabled = Object.keys(sellerEnabled).filter(c =>
     sellerEnabled[c] && storesCatalog[selectedPdv]?.sellers.has(c)
   );
-  if (enabled.length === 0) return;
+  // Loja sem NENHUMA consultora com venda (início de ciclo) ainda mostra os
+  // indicadores da loja, que saem da aba PDV. Só não desenha quando a loja tem
+  // consultoras e todas foram desmarcadas.
+  if (enabled.length === 0 && storesCatalog[selectedPdv]?.sellers.size) return;
   let ex;
   try { ex = extractAll(selectedPdv, enabled); } catch(e) { return; }
 
