@@ -422,11 +422,14 @@ const DEFAULTS = {
 };
 const META_FIELDS = Object.keys(DEFAULTS);
 
-function toast(msg) {
+let toastTimer = null;
+function toast(msg, ms = 2500) {
   const t = $('toast');
   t.textContent = msg;
   t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2500);
+  // Sem limpar o timer anterior, um toast curto disparado antes escondia este no meio.
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 // ---------- Auth ----------
@@ -1341,25 +1344,36 @@ async function handleComFile(file) {
   // e ANNY→JULIENE) vive em /comissao-parser.js, compartilhado com o import
   // retroativo da aba Histórico no index.html — a lógica não pode divergir entre
   // as duas telas.
-  const { metas: all, abasAusentes: missingSheets, abasVazias } = ComissaoParser.parseComissaoWorkbook(XLSX, wb);
+  const { metas: all, abasAusentes: missingSheets, abasVazias, descartados } = ComissaoParser.parseComissaoWorkbook(XLSX, wb);
 
   const count = Object.keys(all).length;
   if (count === 0) {
     toast('Comissao sem consultoras reconhecidas — formato pode ter mudado.');
     return;
   }
-  if (missingSheets.length) toast(`Aviso: abas ausentes na comissao: ${missingSheets.join(', ')}`);
+  // Os avisos saem num toast SO, no fim: o toast troca o texto a cada chamada, e o
+  // "Comissao lida" de baixo apagava na hora o ATENCAO de aba vazia.
+  const avisos = [];
+  if (missingSheets.length) avisos.push(`Abas ausentes na comissao: ${missingSheets.join(', ')}.`);
   // Aba presente da qual nao saiu ninguem = layout mudou nela. E o pior caso: o
   // import segue, mas com uma parte da rede faltando, e a meta das lojas dessa
   // gente cai sem ninguem notar. Aconteceu no ciclo 13, quando "Consultor de loja"
   // andou uma coluna para a esquerda.
   if (abasVazias.length) {
-    toast(`ATENCAO: nenhuma consultora saiu da(s) aba(s) ${abasVazias.join(', ')} — o layout mudou. NAO confirme antes de conferir.`);
+    avisos.push(`ATENCAO: nenhuma consultora saiu da(s) aba(s) ${abasVazias.join(', ')} — o layout mudou. NAO confirme antes de conferir.`);
+  }
+  // Blocos congelados de ciclo passado que o parser deixou de fora (ver BLOCOS
+  // CONGELADOS em comissao-parser.js). Avisa sempre: se um dia a planilha der meta
+  // de loja de verdade a uma consultora de servico, e aqui que aparece.
+  if (descartados.length) {
+    avisos.push(`Blocos antigos ignorados: ${descartados.map(d => `${d.nome} (${d.aba})`).join(', ')}.`);
   }
 
   comParsedData = all;
   renderComPreview();
-  toast(`Comissao lida: ${count} consultora(s) encontrada(s).`);
+  const lida = `Comissao lida: ${count} consultora(s) encontrada(s).`;
+  if (avisos.length) toast(`${lida} ${avisos.join(' ')}`, 12000);
+  else toast(lida);
 }
 
 // CONVERSAO e P.M.C entraram na aba "Consultora de servicos" no ciclo 13. Sao lidas

@@ -4185,10 +4185,18 @@ function realizadoDaLoja(canonical, pdvPadrao, todasAsLojas) {
   // vsAnterior fica de fora: é a comparação da LOJA com o ano passado e não faz
   // sentido colada no registro da consultora (nem deve engordar o snapshot).
   if (linhas.length === 1) { const { vsAnterior, ...ind } = linhas[0]; return ind; }
+  return somarRealizados(linhas);
+}
+
+// Soma linhas de realizado (da loja ou da mesma consultora em lojas diferentes):
+// R$/quantidade somados, taxas e médias ponderadas por boletos. A linha de
+// consultora não traz a quantidade de boletos — sai de receita / boleto médio.
+function somarRealizados(linhas) {
   let receita = 0, boletos = 0, skin = 0, servicos = 0;
   let itensW = 0, turbW = 0, prmW = 0, resgW = 0, idW = 0, bbxW = 0;
   for (const l of linhas) {
-    const b = nlz(l.boletos);
+    const b = l.boletos != null ? nlz(l.boletos)
+      : (nlz(l.boletoMedio) > 0 ? nlz(l.receita) / nlz(l.boletoMedio) : 0);
     receita += nlz(l.receita); boletos += b; skin += nlz(l.skin); servicos += nlz(l.servicos);
     itensW += nlz(l.itensBoleto) * b; turbW += nlz(l.turbinado) * b;
     prmW += nlz(l.prm) * b; resgW += nlz(l.resgate) * b;
@@ -4224,15 +4232,33 @@ function buildCicloSnapshot() {
   const lojas = {}, consultoras = {};
   let temAlgumaMeta = false;
 
-  // Metas indexadas pela CONSULTORA (nome canônico), não pela loja. Quem trabalhou
-  // em duas lojas no ciclo é registrada uma vez só, na primeira loja iterada — e a
-  // meta dela pode estar cadastrada na outra. Indexando por loja, a meta sumia justo
-  // nesses casos e a consultora aparecia sem meta no histórico.
+  // Metas indexadas pela CONSULTORA (nome canônico), não pela loja: a meta de quem
+  // aparece em duas lojas está cadastrada numa só.
   const metasPorConsultora = {};
   for (const [nomeCurto, d] of Object.entries(sellerMetasAll)) {
     const nomesDaLoja = storesCatalog[d.pdv] ? Array.from(storesCatalog[d.pdv].sellers.keys()) : [];
     metasPorConsultora[resolveCanonical(nomeCurto, nomesDaLoja) || nomeCurto.toUpperCase()] = d;
   }
+
+  // Quem aparece em mais de uma loja no Resumo entra UMA vez, com o realizado das
+  // lojas SOMADO — é o que a extranet mostra e o que o disparo do admin faz
+  // (CROSS_STORE_CONSULTORES). Antes valia a linha da primeira loja iterada: a
+  // Cecília (Palmeira, com vendas avulsas no Sustentável) entrou nos ciclos 12, 14 e
+  // 15 com o realizado do Sustentável — R$ 100 no 14 — contra a meta inteira dela,
+  // IAF Bronze, e esse segmento virou o carry-over do ciclo seguinte. O registro
+  // fica na loja do cadastro dela (onde está a meta) ou, sem cadastro, na de maior
+  // receita.
+  const linhasDaConsultora = {};
+  for (const [pdv, ex] of Object.entries(todas)) {
+    if (!ex || !ex.loja) continue;
+    for (const [can, ps] of Object.entries(ex.perSeller || {})) {
+      (linhasDaConsultora[can] = linhasDaConsultora[can] || []).push({ pdv, ps });
+    }
+  }
+  const lojaDoRegistro = (can, linhas) => {
+    const doCadastro = linhas.find(l => l.pdv === metasPorConsultora[can]?.pdv);
+    return (doCadastro || linhas.reduce((a, b) => nlz(b.ps.receita) > nlz(a.ps.receita) ? b : a)).pdv;
+  };
 
   for (const [pdv, ex] of Object.entries(todas)) {
     if (!ex || !ex.loja) continue;
@@ -4250,12 +4276,12 @@ function buildCicloSnapshot() {
       },
     };
 
-    for (const [can, ps] of Object.entries(ex.perSeller || {})) {
-      // Consultora cross-store já vem agregada pelo extractAll: registra uma vez só.
-      if (consultoras[can]) {
-        if (!consultoras[can].pdvs.includes(pdv)) consultoras[can].pdvs.push(pdv);
-        continue;
-      }
+    for (const can of Object.keys(ex.perSeller || {})) {
+      if (consultoras[can]) continue;   // já registrada a partir de outra loja
+      const linhas = linhasDaConsultora[can];
+      const pdvReg = linhas.length > 1 ? lojaDoRegistro(can, linhas) : pdv;
+      let ps = linhas[0].ps;
+      if (linhas.length > 1) { const { boletos, ...soma } = somarRealizados(linhas.map(l => l.ps)); ps = soma; }
       const m = metasPorConsultora[can] || null;
       const metaR = m && m.receita ? Number(m.receita) : 0;
       const metaS = m && m.skin ? Number(m.skin) : 0;
@@ -4266,14 +4292,14 @@ function buildCicloSnapshot() {
       // Sem isto ela aparecia com 17%-26% de IAF, dividindo a própria receita pela
       // meta de 6 pessoas. O disparo do Slack já fazia certo; o painel e o
       // histórico, não. Mesma regra do aggregateStore() do admin.html.
-      const realizado = (m && m.storeLead) ? (realizadoDaLoja(can, pdv, todas) || ps) : ps;
+      const realizado = (m && m.storeLead) ? (realizadoDaLoja(can, pdvReg, todas) || ps) : ps;
       const iaf = iafCalcFor(m, realizado, metaR, metaS, g.resgate, g.idCliente);
       // aliasOf() só resolve nome da loja SELECIONADA — aqui pego do catálogo da
-      // loja que está sendo percorrida, senão metade do histórico fica com o nome
-      // canônico cru em caixa alta.
-      const completo = prettyName(storesCatalog[pdv]?.sellers.get(can) || can);
+      // loja do registro, senão metade do histórico fica com o nome canônico cru em
+      // caixa alta.
+      const completo = prettyName(storesCatalog[pdvReg]?.sellers.get(can) || can);
       consultoras[can] = {
-        nome: sellerAliases[can] || completo, nomeCompleto: completo, pdv, pdvs: [pdv],
+        nome: sellerAliases[can] || completo, nomeCompleto: completo, pdv: pdvReg, pdvs: linhas.map(l => l.pdv),
         ...realizado,
         metas: m ? {
           receita: metaR || null, skin: metaS || null,
@@ -4495,6 +4521,10 @@ async function importarCicloRetroativo(fileList, opts) {
         // daquele resultado. Quem já não estava na rede naquele ciclo não aparece
         // no catálogo do ciclo e não recebe PDV — o próprio dado resolve.
         if (ComissaoParser.NAO_E_PESSOA.test(nomeCurto)) continue;
+        // Quem vem da aba digital atende o canal, não uma loja — pdv 'digital', como
+        // no cadastro. Pelo catálogo ela caía na loja onde vendeu e a meta do canal
+        // entrava na meta daquela loja (a Jayane somava 4.950 ao Teotônio no ciclo 15).
+        if (m.papel === 'digital') { sellerMetas[nomeCurto] = { ...m, pdv: 'digital' }; continue; }
         const pdv = lojaDaLead[nomeCurto] || pdvDaConsultoraNoCiclo(nomeCurto, storesCatalog, receitas);
         if (!pdv) { ambiguas.push(nomeCurto); continue; }
         sellerMetas[nomeCurto] = { ...m, pdv };
