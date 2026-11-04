@@ -3481,7 +3481,11 @@ function buildReport() {
   const enabled = Object.keys(sellerEnabled).filter(c =>
     sellerEnabled[c] && storesCatalog[selectedPdv]?.sellers.has(c)
   );
-  if (enabled.length === 0) { toast('Habilite ao menos uma consultora.'); return null; }
+  // Loja sem nenhuma consultora com venda (início de ciclo) gera só a parte da loja
+  // — mesma regra do renderDashboard.
+  if (enabled.length === 0 && storesCatalog[selectedPdv]?.sellers.size) {
+    toast('Habilite ao menos uma consultora.'); return null;
+  }
   const missing = REQUIRED.filter(k => !loadedWorkbooks[k]);
   if (missing.length) { toast(`Faltam planilhas: ${missing.join(', ')}`); return null; }
 
