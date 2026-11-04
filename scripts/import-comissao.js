@@ -17,8 +17,9 @@
 //
 // Opcoes (repetiveis, aceitam lista separada por virgula):
 //   --pdv ANNY=24669   loja de quem ainda nao tem pdv no cadastro (ou mudou de loja)
-//   --pausar DEISE     marca paused (ferias/licenca); reativar depois pelo admin
-// Os dois existem porque ajustar pelo admin DEPOIS do import e perigoso: ate o
+//   --pausar DEISE     marca paused (ferias/licenca)
+//   --reativar DEISE   tira o paused de quem voltou (a comissao traz o bloco dela)
+// Os tres existem porque ajustar pelo admin DEPOIS do import e perigoso: ate o
 // Render reiniciar, ele tem o cadastro velho em memoria e o POST /api/seller-metas
 // grava esse cadastro velho por cima do que este script escreveu.
 //
@@ -58,6 +59,7 @@ for (const par of valoresDe('--pdv')) {
   PDV_MANUAL[norm(n)] = pdv;
 }
 const PAUSAR = valoresDe('--pausar').map(norm);
+const REATIVAR = valoresDe('--reativar').map(norm);
 
 // Metas que, se o bloco da pessoa NESTE ciclo nao trouxer, sao APAGADAS em vez de
 // preservadas. O merge do cadastro guarda a chave ausente, entao a meta do ciclo
@@ -114,10 +116,22 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
   const storeMetas = await supa.getStoreMetas();
   const historico = await supa.getHistorico();
 
-  const { metas, globais, leads, abasVazias } = P.parseComissaoWorkbook(XLSX, XLSX.readFile(arquivo));
+  const { metas, globais, leads, abasVazias, descartados } = P.parseComissaoWorkbook(XLSX, XLSX.readFile(arquivo));
   console.log(`comissao: ${arquivo}`);
   console.log(`  ${Object.keys(metas).length} pessoas · responsaveis: ${leads.length ? leads.join(', ') : 'nenhuma'}`);
   console.log(`  globais: ${JSON.stringify(globais)}\n`);
+  // Bloco congelado de ciclo passado (ver BLOCOS CONGELADOS no parser). Listar sempre:
+  // se um dia a planilha der meta de loja de verdade a uma consultora de servico, e
+  // aqui que aparece.
+  if (descartados.length) {
+    console.log('BLOCOS DESCARTADOS (congelados de ciclo passado):');
+    for (const d of descartados) {
+      const campos = Object.entries(d.metas).slice(0, 5)
+        .map(([k, v]) => `${k}=${Math.round(v * 100) / 100}`).join(' ');
+      console.log(`  ${d.nome.padEnd(12)} ${d.aba.padEnd(24)} ${d.motivo.padEnd(42)} ${campos}`);
+    }
+    console.log('');
+  }
 
   // Aba existe e nao devolveu ninguem = layout mudou nela. Gravar assim monta um
   // cadastro pela metade e derruba a meta das lojas de quem ficou de fora — para
@@ -168,9 +182,11 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
   // ficaria sem loja (ou ativa) e o dry-run pareceria certo.
   const todos = [...new Set([...Object.keys(cadastro), ...Object.keys(sellerMetas)])];
   const pausar = PAUSAR.map(n => [n, todos.find(k => norm(k) === n)]);
+  const reativar = REATIVAR.map(n => [n, todos.find(k => norm(k) === n)]);
   const semDono = [
     ...Object.keys(PDV_MANUAL).filter(n => !Object.keys(sellerMetas).some(k => norm(k) === n)).map(n => `--pdv ${n}`),
     ...pausar.filter(([, k]) => !k).map(([n]) => `--pausar ${n}`),
+    ...reativar.filter(([, k]) => !k).map(([n]) => `--reativar ${n}`),
   ];
   if (semDono.length) {
     console.error(`ABORTADO: ninguem com esse nome nesta comissao/cadastro: ${semDono.join(', ')}`);
@@ -179,6 +195,11 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
   if (pdvManual.length) console.log(`PDV da linha de comando: ${pdvManual.join(', ')}`);
   if (pdvDigital.length) console.log(`PDV 'digital' (aba Consultor Loja digital): ${pdvDigital.join(', ')}`);
   if (pausar.length) console.log(`PAUSADAS (paused: true): ${pausar.map(([, k]) => k).join(', ')}`);
+  if (reativar.length) console.log(`REATIVADAS (paused: false): ${reativar.map(([, k]) => `${k}${cadastro[k]?.paused ? '' : ' (ja estava ativa)'}`).join(', ')}`);
+  // Pausada com bloco novo na comissao costuma ser quem voltou e ninguem reativou: a
+  // meta dela entra na da loja, mas ela fica fora dos alertas.
+  const aindaPausadas = Object.keys(sellerMetas).filter(n => cadastro[n]?.paused && !reativar.some(([, k]) => k === n));
+  if (aindaPausadas.length) console.log(`seguem PAUSADAS no cadastro, com bloco nesta comissao: ${aindaPausadas.join(', ')}`);
   if (semPdv.length) console.log(`SEM PDV no cadastro (ficam sem loja ate voce ajustar): ${semPdv.join(', ')}`);
   console.log('');
 
@@ -301,6 +322,7 @@ function casaCanonico(nomeCurto, canonicos, consultoras, pdvEsperado) {
     for (const c of (limpar[n] || [])) delete cadNovo[n][c];
   }
   for (const [, k] of pausar) cadNovo[k] = { ...(cadNovo[k] || {}), paused: true };
+  for (const [, k] of reativar) cadNovo[k] = { ...(cadNovo[k] || {}), paused: false };
   await supa.saveSellerMetas(cadNovo);
 
   const stoNovo = { ...storeMetas };

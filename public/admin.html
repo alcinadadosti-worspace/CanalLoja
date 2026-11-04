@@ -681,7 +681,9 @@ const SLACK_IDS = {
   // Teotonio Vilela (24671)
   'CAMILLE': 'U09JGAFFZB6',
   'ELIENE': 'U087P8JF97F',
-  'JOSENILDO': 'U0ASY08QHTN',      // JÚNIOR é mesclado para JOSENILDO no import
+  // JOSENILDO (Josenildo Alves da Silva Júnior, U0ASY08QHTN) desligado em 11/2026 —
+  // fora da comissão do ciclo 16. ID removido e nome em SKIP_NAMES
+  // (comissao-parser.js); o historico usa NAO_E_PESSOA, entao os ciclos dele ficam la.
   'SHAYANE': 'U0AT1KKLWNS',
 };
 // Lookup do canal por nome NORMALIZADO (sem acento), pra nao cair no _default por
@@ -873,6 +875,7 @@ const CONSULTOR_ALIASES = {
   'JOANA': 'JOANNA',    // Joanna Roberta
   'TAINA': ['TAINA', 'TAYNA'], // cadastro TAINÁ casa com "Tainá" OU "Tayná" no Resumo
   'CAROL': 'CAROLINE',  // cadastro CAROL casa com "Caroline Leite" (senão o realizado vinha zerado)
+  'VITORIA': 'EVELLYN VITORIA', // Evellyn Vitória (Coruripe) — sem isto, "VITÓRIA" casaria por prefixo com a VITÓRIA REGINA (Penedo, ciclo 16)
 };
 
 async function loadAdminResumo(opts = {}) {

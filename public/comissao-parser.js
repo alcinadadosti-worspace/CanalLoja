@@ -61,28 +61,47 @@
     return null;
   }
 
-  function parseComSheet(XLSX, wb, sheetName) {
+  const numero = (x) => typeof x === 'number' ? x : parseFloat(String(x).replace(',', '.'));
+
+  // Os blocos de uma aba NA ORDEM em que aparecem, um por "PREENCHIMENTO", sem juntar
+  // nome repetido — quem decide o que fazer com repetido é parseComissaoWorkbook.
+  // `temReal`: alguma linha de indicador já tem a coluna REAL (a seguinte à META)
+  // preenchida com valor diferente de zero.
+  function blocosDaAba(XLSX, wb, sheetName) {
     const ws = wb.Sheets[sheetName];
-    if (!ws) return {};
+    if (!ws) return [];
     const data = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
     const cols = acharColunas(data);
-    if (!cols) return {};
+    if (!cols) return [];
     const { nc, vc, mc } = cols;
-    const res = {};
+    const blocos = [];
     let cur = null;
     for (const row of data) {
       const c1 = String(row[nc] || '').trim(), c2 = String(row[vc] || '').trim(), c3 = row[mc];
-      if (c2 === 'PREENCHIMENTO' && c1) { cur = c1.toUpperCase(); if (!res[cur]) res[cur] = {}; continue; }
+      if (c2 === 'PREENCHIMENTO' && c1) {
+        cur = { nome: c1.toUpperCase(), metas: {}, temReal: false };
+        blocos.push(cur);
+        continue;
+      }
       if (c1 === 'VARIÁVEL') continue;
       if (cur && c1 && !c1.startsWith('Saldo')) {
         const k = COM_VAR_MAP[c1.toUpperCase().trim()];
         if (k && c3 !== '' && c3 != null) {
-          const v = typeof c3 === 'number' ? c3 : parseFloat(String(c3).replace(',', '.'));
-          if (!isNaN(v)) res[cur][k] = v;
+          const v = numero(c3);
+          if (!isNaN(v)) cur.metas[k] = v;
         }
+        const real = numero(row[mc + 1]);
+        if (k && !isNaN(real) && real !== 0) cur.temReal = true;
       }
       if (c1 && c1.startsWith('Saldo')) cur = null;
     }
+    return blocos;
+  }
+
+  // Blocos da aba juntados por nome (o bloco de baixo sobrescreve o de cima).
+  function parseComSheet(XLSX, wb, sheetName) {
+    const res = {};
+    for (const b of blocosDaAba(XLSX, wb, sheetName)) res[b.nome] = { ...(res[b.nome] || {}), ...b.metas };
     return res;
   }
 
@@ -125,32 +144,82 @@
    *              renames ANNY→JULIENE e BRUNA→BRUNA SOARES abaixo. Os dois vêm true
    *              (ciclo corrente); o import retroativo passa false para ciclo
    *              anterior ao 11 e ao 12, respectivamente.
-   * @returns {{ metas, globais, abasAusentes: string[], abasVazias: string[], leads: string[] }}
+   * @returns {{ metas, globais, abasAusentes: string[], abasVazias: string[], leads: string[], descartados }}
    *   metas       → { NOME: { receita, boletoMedio, skin, servicos, ..., storeLead? } }
    *   globais     → { prm, turbinado, idCliente, resgate, nps, auditoria, itensBoleto }
    *   abasVazias  → abas que EXISTEM mas de onde não saiu ninguém (layout mudou) —
    *                 avise em vez de importar um cadastro pela metade.
+   *   descartados → [{ nome, aba, motivo, metas }] blocos congelados que ficaram de
+   *                 fora (ver BLOCOS CONGELADOS) — mostre no import.
    */
   function parseComissaoWorkbook(XLSX, wb, opts) {
     const digitalEhJuliene = !opts || opts.digitalEhJuliene !== false;
     const brunaEhSoares = !opts || opts.brunaEhSoares !== false;
     const all = {};
     const abasAusentes = [], abasVazias = [];
-    for (const [name, papel] of SHEETS) {
+    const porAba = {}, brutos = {};
+    for (const [name] of SHEETS) {
       if (!wb.Sheets[name]) { abasAusentes.push(name); continue; }
-      const doSheet = parseComSheet(XLSX, wb, name);
+      porAba[name] = blocosDaAba(XLSX, wb, name);
+      for (const bl of porAba[name]) brutos[bl.nome] = { ...(brutos[bl.nome] || {}), ...bl.metas };
       // Aba presente e sem nenhum bloco reconhecido = layout mudou. Quem chama TEM
       // que avisar: sem isto o import segue adiante gravando um cadastro parcial.
-      if (!Object.keys(doSheet).length) abasVazias.push(name);
-      for (const [n, m] of Object.entries(doSheet)) {
-        if (!all[n]) all[n] = {};
-        Object.assign(all[n], m, { papel });
+      if (!porAba[name].length) abasVazias.push(name);
+    }
+
+    // BLOCOS CONGELADOS. A planilha carrega blocos de ciclos passados que ninguém
+    // apaga, e o nome repetido fazia o bloco de BAIXO vencer — qualquer que fosse.
+    // Dois casos, nos dois o bloco é descartado e reportado em `descartados`:
+    //
+    // 1) Nome repetido NA MESMA ABA, um bloco com REAL preenchido e outro sem: o com
+    //    realizado é um ciclo que já fechou. A posição não serve de critério: o 58
+    //    serviços da ANA PAULA (realizado 107, igual desde o ciclo 8) vinha ANTES do
+    //    bloco válido até o 13 e DEPOIS dele do 14 em diante — e o parser passou a
+    //    gravar 58 no lugar de 96. No 16 a CAMILLE veio com o bloco novo (107.533) e,
+    //    abaixo, o do ciclo 13 (16.165, realizado 11.994). Se todos os blocos têm
+    //    realizado (comissão de fim de ciclo, import retroativo), nada é descartado.
+    //
+    // 2) Quem tem bloco na aba de SERVIÇOS é consultora de serviço (confirmado pelo
+    //    Eduardo em 04/11/2026): o bloco com o mesmo nome na aba de LOJA é resto. A
+    //    ANA PAULA tem lá a receita 26.299 igual desde o ciclo 8, que desde o 13 (sem
+    //    RECEITA no bloco de serviço para sobrescrever) inflava a meta do Coruripe —
+    //    o total da gerente do ciclo 16 só fecha sem ela. A "BRUNA" de loja (só
+    //    resgate e ID, igual desde o 12) dava IAF à Bruna Soares. Nos ciclos 8 a 16
+    //    só as duas têm bloco nas duas abas. Se um dia a planilha der meta de loja a
+    //    uma consultora de serviço, ela aparece em `descartados` — confira o import.
+    const descartados = [];
+    const descarta = (aba, b, motivo) => descartados.push({ nome: b.nome, aba, motivo, metas: b.metas });
+    for (const [aba, blocos] of Object.entries(porAba)) {
+      const repetidos = new Set(blocos.map(b => b.nome).filter((n, i, a) => a.indexOf(n) !== i));
+      porAba[aba] = blocos.filter(b => {
+        if (!repetidos.has(b.nome) || !b.temReal) return true;
+        if (!blocos.some(o => o.nome === b.nome && !o.temReal)) return true;
+        descarta(aba, b, 'repetido, com realizado de ciclo passado');
+        return false;
+      });
+    }
+    const deServico = new Set((porAba['Consultora de serviços'] || []).map(b => b.nome));
+    if (porAba['Consultor de loja']) {
+      porAba['Consultor de loja'] = porAba['Consultor de loja'].filter(b => {
+        if (!deServico.has(b.nome)) return true;
+        descarta('Consultor de loja', b, 'consultora de serviço');
+        return false;
+      });
+    }
+
+    for (const [name, papel] of SHEETS) {
+      for (const b of porAba[name] || []) {
+        if (!all[b.nome]) all[b.nome] = {};
+        Object.assign(all[b.nome], b.metas, { papel });
       }
     }
 
     // As globais saem das linhas INDIVIDUAIS, antes da aba de responsável
-    // sobrescrever quem é líder de loja.
-    const globais = extrairGlobais(all);
+    // sobrescrever quem é líder de loja — e de TODOS os blocos, inclusive os
+    // congelados: PRM e Turbinado só aparecem no bloco de loja da Ana Paula, e o valor
+    // mais frequente já basta contra o resto (o resgate 0,52 dos congelados perde para
+    // o 0,35 do ciclo 16).
+    const globais = extrairGlobais(brutos);
 
     // Aba "Consultora Resposável" (grafada assim, sem "n", desde o ciclo 10):
     // estas consultoras respondem pela meta da LOJA inteira, não pela individual,
@@ -217,7 +286,7 @@
     // SE A RAYANE VOLTAR DA LICENÇA, ESTE RENAME TEM QUE SAIR.
     if (brunaEhSoares) renomear('BRUNA', 'BRUNA SOARES');
 
-    return { metas: all, globais, abasAusentes, abasVazias, leads };
+    return { metas: all, globais, abasAusentes, abasVazias, leads, descartados };
   }
 
   // Linhas que NAO SAO PESSOA: rotulo de papel ("GERENTE CANAL LOJA") e totalizadores.
@@ -233,7 +302,7 @@
   // trabalhou naquele ciclo (era o caso da Valesca no ciclo 8, R$ 60.035 sumidos
   // da meta do Palmeira). No caminho historico use NAO_E_PESSOA — o catalogo
   // daquele ciclo ja sabe quem estava na rede.
-  const SKIP_NAMES = /^(GERENTE|LEIDIANE|VALESCA|ALEXIA|JOANN?A|JULIENE|TOTAL|RECEITA|LD$)/i;
+  const SKIP_NAMES = /^(GERENTE|LEIDIANE|VALESCA|ALEXIA|JOANN?A|JULIENE|JOSENILDO|TOTAL|RECEITA|LD$)/i;
 
   const ehGerente = (nome, m) => SKIP_NAMES.test(nome) || (m && m.papel === 'gerente');
 
